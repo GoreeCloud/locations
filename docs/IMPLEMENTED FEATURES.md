@@ -11,6 +11,8 @@ What exists is a library of decisions, tested on Linux. There is no server, stor
 | The same report sent twice is stored once. The same identifier with other content is a clash and changes nothing | `engine/observation.codi` |
 | Sharing for one viewer at a time: exact, about 1 km or about 11 km, live only or with a look back, with or without an end | `engine/sharing.codi` |
 | Ending a grant, by either side. It shows nothing from then on, also not of the past | `engine/sharing.codi` |
+| A list for each person of everybody who can see them now | `engine/sharing.codi` |
+| Children's accounts: guardians named by whoever keeps the server, always visible to the child, never for an account that exists already | `engine/sharing.codi` |
 | Hidden places, pauses, and one chosen device that speaks for a person | `engine/sharing.codi` |
 
 ## Known limits
@@ -19,8 +21,9 @@ What exists is a library of decisions, tested on Linux. There is no server, stor
 - With an exact view and a look back, a viewer sees where a track stops and starts again near a hidden place. The grid keeps that from drawing a circle around a home, but it does not hide that there is something.
 - What a viewer already saw can not be taken back.
 - The decisions trust the time and the name of the viewer that they are given. The server that will prove both does not exist yet.
+- A child's account does not end by itself at an age. The keeper has to end it.
 - Cells narrower than half their height occur beyond 88 degrees north and south.
 
-Internal document revision: rev.1
+Internal document revision: rev.2
 External document version: not assigned
-Last edited: 2026-12-26T22:21:19+00:00
+Last edited: 2026-12-26T22:42:23+00:00

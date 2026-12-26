@@ -1,21 +1,26 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Who may see where somebody is, how exactly, and for how long.
 //
-// The answer is no unless the person said yes. Being family, owning the device or running the server gives nobody a view:
-// none of these is even asked here. All that a person decided is one value with private fields, and `shown` is the only way
+// The answer is no unless the person said yes. Being family, owning the device or running the server gives nobody a view.
+// The one exception is a child's account: whoever keeps the server can name guardians for it, and the child always sees
+// who they are. All that a person decided is one value with private fields, and `shown` is the only way
 // out. A live map, a history, an export and a message all have to use it, so none of them can forget a hidden place.
 use geo
 use observation
 
 pub enum Precision { Exact, Area, City }
 // `device` is the one that speaks for the person. A tablet that stays at home would otherwise tell where home is.
-pub struct Sharing { owner: Text, device: Text?, grants: List[Grant], hidden: List[Hidden], pauses: List[Pause] }
+pub struct Sharing { owner: Text, device: Text?, keeper: Text?, guards: List[Guard], grants: List[Grant], hidden: List[Hidden], pauses: List[Pause] }
 // `back` is how far the viewer may look back, in milliseconds. With 0 there is only the latest point.
 struct Grant { viewer: Text, precision: Precision, from: Int, until: Int?, back: Int, ended: Int? }
+// A guardian of a child. `device` is the one that is followed for this guardian, whatever the child chose.
+struct Guard { guardian: Text, device: Text, from: Int, back: Int, ended: Bool }
 struct Hidden { middle: geo.Point, radius: Float, removed: Bool }
 struct Pause { from: Int, until: Int? }
 // What a viewer gets. There is no device, speed or course in it, and nothing says that something was left out.
 pub struct Seen { pub place: geo.Point, pub precision: Precision, pub radius: Float, pub time: Int }
+// One line of the list that a person has of everybody who can see them.
+pub struct Viewer { pub name: Text, pub guardian: Bool, pub precision: Precision, pub back: Int, pub until: Int? }
 
 const MOST = 1000
 const AREA = 100000
@@ -27,7 +32,51 @@ const STEP = 50000
 // that moved to the next cell the moment somebody crossed its edge would tell exactly where they are.
 pub const QUARTER = 900000
 
-pub fn nothing_shared(owner: Text) -> Sharing! = Sharing { owner: try observation.name(owner), device: Option.None, grants: [], hidden: [], pauses: [] }
+pub fn nothing_shared(owner: Text) -> Sharing! = Sharing { owner: try observation.name(owner), device: Option.None, keeper: Option.None, guards: [], grants: [], hidden: [], pauses: [] }
+// A child's account. `keeper` is who keeps this server, and only they can set one up. There is no way to turn an account
+// that exists into a child's account, so nobody becomes visible later without saying yes.
+pub fn child(owner: Text, by: Text, keeper: Text) -> Sharing! {
+    if by != keeper { fail "only the person who keeps this server can set up a child's account" }
+    if by == owner { fail "nobody can set up themselves as a child" }
+    var s = try nothing_shared(owner)
+    s.keeper = Option.Some(try observation.name(keeper))
+    return s
+}
+pub fn Sharing.is_child(s: Sharing) -> Bool = s.keeper.is_some()
+fn Sharing.kept(s: Sharing, by: Text) -> ! {
+    if not s.is_child() { fail "only a child's account can have a guardian" }
+    if s.keeper != Option.Some(by) { fail "only the person who set up this account can decide this" }
+}
+// The child does not have to agree, and neither a pause nor a hidden place of the child holds for a guardian. Nothing from
+// before this moment is shown.
+pub fn Sharing.guard(var s: Sharing, by: Text, guardian: Text, device: Text, now: Int, back: Int) -> ! {
+    try s.kept(by)
+    let adult = try observation.name(guardian)
+    if adult == s.owner { fail "a child can not be their own guardian" }
+    if back < 0 { fail "looking back can not be less than nothing" }
+    if s.guards.any(fn(w) = w.guardian == adult and not w.ended) { fail "this guardian was named already" }
+    if s.guards.len >= MOST { fail "too many guardians" }
+    s.guards.push(Guard { guardian: adult, device: try observation.name(device), from: now, back: back, ended: false })
+}
+// A guardian can also step back alone.
+pub fn Sharing.unguard(var s: Sharing, by: Text, guardian: Text) -> ! {
+    if by != guardian { try s.kept(by) }
+    for i in 0..s.guards.len { if s.guards[i].guardian == guardian { s.guards[i].ended = true } }
+}
+// The account becomes like any other. All guardians lose their view, and there is no way back.
+pub fn Sharing.grow_up(var s: Sharing, by: Text) -> ! {
+    try s.kept(by)
+    for i in 0..s.guards.len { s.guards[i].ended = true }
+    s.keeper = Option.None
+}
+// Everybody who can see this person now, guardians first. It is for that person alone, and nothing can leave a line out.
+pub fn Sharing.viewers(s: Sharing, by: Text, now: Int) -> List[Viewer]! {
+    try s.only(by)
+    var all: List[Viewer] = []
+    for w in s.guards { if not w.ended { all.push(Viewer { name: w.guardian, guardian: true, precision: Precision.Exact, back: w.back, until: Option.None }) } }
+    for g in s.grants { if g.counts(g.viewer, now) { all.push(Viewer { name: g.viewer, guardian: false, precision: g.precision, back: g.back, until: g.until }) } }
+    return all
+}
 fn Sharing.only(s: Sharing, by: Text) -> ! { if by != s.owner { fail "only the person who is seen can decide this" } }
 
 // Until a device was chosen, others see nothing. After a change they no longer see what the old one recorded.
@@ -101,6 +150,14 @@ pub fn Sharing.shown(s: Sharing, viewer: Text, points: List[observation.Observat
     for o in points { if o.owned_by() != s.owner { fail "these are points of somebody else" } }
     let all = points.filter(fn(o) = o.time() <= now + observation.AHEAD).sorted_by(fn(a, b) = a.time() < b.time())
     if viewer == s.owner { return all.map(fn(o) = exact(o)) }
+    // A guardian's view is what the guardianship says. A grant from the child adds nothing to it.
+    for w in s.guards {
+        if w.guardian == viewer and not w.ended {
+            let own = all.filter(fn(o) = o.source() == w.device)
+            let first = if w.back == 0 and own.len > 0 { own[own.len - 1].time() } else { now - w.back }
+            return own.filter(fn(o) = o.time() >= first and o.time() >= w.from).map(fn(o) = exact(o))
+        }
+    }
     let sorted = all.filter(fn(o) = s.device == Option.Some(o.source()))
     var seen: List[Seen] = []
     if s.paused() { return seen }
@@ -340,4 +397,103 @@ test "points of somebody else are never mixed in" {
         none
     }
     expect said == "these are points of somebody else"
+}
+fn kim() -> Sharing! {
+    var s = try child("kim", "ada", "ada")
+    try s.guard("ada", "bo", "phone", NOW - 3 * HOUR, 24 * HOUR)
+    return s
+}
+fn way() -> List[observation.Observation]! = [try whose("kim", "10.5012", "20.2512", NOW - 2 * HOUR, 5.0), try whose("kim", "10.5123", "20.2623", NOW - HOUR, 5.0), try whose("kim", "10.5234", "20.2734", NOW - 1000, 5.0)]
+test "only the person who keeps the server can set up a child's account" {
+    for by in ["bo", "kim", "", "admin"] {
+        var said = ""
+        let _s = child("kim", by, "ada") catch why {
+            said = why
+            try nothing_shared("kim")
+        }
+        expect said == "only the person who keeps this server can set up a child's account"
+    }
+    let self = child("ada", "ada", "ada") catch _ { try nothing_shared("ada") }
+    expect not self.is_child() and (try child("kim", "ada", "ada")).is_child()
+}
+test "a guardian sees a child who did not agree, and nobody else does" {
+    let s = try kim()
+    let seen = try s.shown("bo", try way(), NOW)
+    expect seen.len == 3 and seen[2].place == (try way())[2].at() and seen[2].precision == Precision.Exact
+    // Also not the one who set up the account, as long as they did not name themselves.
+    for viewer in ["ada", "cy", "admin", ""] { expect (try s.shown(viewer, try way(), NOW)).len == 0 }
+}
+test "a pause or a hidden place of a child holds for others and not for a guardian" {
+    var s = try kim()
+    try s.follow("kim", "phone")
+    let _g = try s.give("kim", "cy", Precision.Exact, NOW - 3 * HOUR, Option.None, 24 * HOUR)
+    expect (try s.shown("cy", try way(), NOW)).len == 3
+    let _h = try s.hide("kim", try geo.parse("10.5234", "20.2734"), 100.0)
+    expect (try s.shown("cy", try way(), NOW)).len == 2 and (try s.shown("bo", try way(), NOW)).len == 3
+    try s.pause("kim", NOW)
+    expect (try s.shown("cy", try way(), NOW)).len == 0 and (try s.shown("bo", try way(), NOW)).len == 3
+    try s.follow("kim", "tablet")
+    expect (try s.shown("bo", try way(), NOW)).len == 3
+}
+test "a child always sees who can see them, and only the child gets that list" {
+    var s = try kim()
+    let _g = try s.give("kim", "cy", Precision.City, NOW - HOUR, Option.Some(NOW + 1), 0)
+    try s.pause("kim", NOW)
+    let list = try s.viewers("kim", NOW)
+    expect list.len == 2 and list[0].name == "bo" and list[0].guardian and list[1].name == "cy" and not list[1].guardian
+    expect (try s.viewers("kim", NOW + 1)).len == 1
+    for by in ["ada", "bo", "cy", ""] {
+        let none: List[Viewer] = []
+        expect (s.viewers(by, NOW) catch _ { none }).len == 0
+    }
+    // Whoever gets a view is on the list.
+    for viewer in ["ada", "bo", "cy", "admin"] {
+        if (try s.shown(viewer, try way(), NOW)).len > 0 { expect list.any(fn(v) = v.name == viewer) }
+    }
+}
+test "a guardian sees nothing from before, only the look back, and only the followed device" {
+    var s = try child("kim", "ada", "ada")
+    try s.guard("ada", "bo", "phone", NOW - HOUR, 24 * HOUR)
+    expect (try s.shown("bo", try way(), NOW)).len == 2
+    try s.guard("ada", "cy", "phone", NOW - 3 * HOUR, HOUR)
+    expect (try s.shown("cy", try way(), NOW)).len == 2 and (try s.shown("cy", try way(), NOW + 1)).len == 1
+    try s.guard("ada", "di", "phone", NOW - 3 * HOUR, 0)
+    let live = try s.shown("di", try way(), NOW)
+    expect live.len == 1 and live[0].time == NOW - 1000
+    try s.guard("ada", "ed", "tablet", NOW - 3 * HOUR, 24 * HOUR)
+    expect (try s.shown("ed", try way(), NOW)).len == 0
+}
+test "nobody but the keeper can name or remove a guardian" {
+    for by in ["kim", "bo", "cy", ""] {
+        var s = try kim()
+        s.guard(by, "cy", "phone", 0, 24 * HOUR) catch _ {}
+        expect (try s.shown("cy", try way(), NOW)).len == 0
+        s.grow_up(by) catch _ {}
+        expect s.is_child()
+        if by != "bo" {
+            s.unguard(by, "bo") catch _ {}
+            expect (try s.shown("bo", try way(), NOW)).len == 3
+        }
+    }
+    for by in ["ada", "bo"] {
+        var s = try kim()
+        try s.unguard(by, "bo")
+        expect (try s.shown("bo", try way(), NOW)).len == 0 and (try s.viewers("kim", NOW)).len == 0
+    }
+}
+test "an account that is not a child's can never have a guardian" {
+    var s = try ada()
+    for by in ["root", "ada", "bo", ""] {
+        var said = ""
+        s.guard(by, "bo", "phone", 0, 24 * HOUR) catch why { said = why }
+        expect said == "only a child's account can have a guardian"
+    }
+    expect (try s.shown("bo", try walk(), NOW)).len == 0
+    // Growing up ends it for good.
+    var k = try kim()
+    try k.grow_up("ada")
+    expect not k.is_child() and (try k.shown("bo", try way(), NOW)).len == 0
+    var said = ""
+    k.guard("ada", "bo", "phone", NOW, 0) catch why { said = why }
+    expect said == "only a child's account can have a guardian"
 }

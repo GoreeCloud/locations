@@ -9,7 +9,7 @@ Independently qualify GC UI, Mesh, Identity, Open Sync, Wardveil, GoreeShield an
 
 - **Private fields.** A point outside the Earth, an observation that was not checked and a grant that its owner did not give can not be made in another file.
 - **One value for all decisions of a person.** Grants, hidden places, pauses and the chosen device come together. A caller can not forget one of them.
-- **No role.** The core has no notion of an administrator, a parent or a device owner, so there is no rule that could let one through.
+- **One exception, in one place.** Administrators and device owners have no rule that could let them through. A guardian has: only for an account that was made as a child's account, by the person who keeps the server. No function turns another account into one. Storage has to keep that mark unchangeable as well.
 - **Rough means a grid and a clock.** A rough view tells the cell somebody was in at the end of each quarter of an hour. Added noise would average out, and a cell that changed at once would tell the moment somebody crossed its edge.
 - **Hidden stays hidden.** When the latest point is hidden, a live view shows nothing instead of the last visible point.
 
@@ -21,6 +21,6 @@ Independently qualify GC UI, Mesh, Identity, Open Sync, Wardveil, GoreeShield an
 | PostgreSQL with PostGIS | Candidate for storage. A first version may need no PostGIS, because the core has its own distances | The storage design of M01 |
 | MapLibre | Belongs to GoreeCloud Maps, not here | Maps offers a view |
 
-Internal document revision: rev.2
+Internal document revision: rev.3
 External document version: not assigned
-Last edited: 2026-12-26T22:21:19+00:00
+Last edited: 2026-12-26T22:42:23+00:00
