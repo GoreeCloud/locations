@@ -6,9 +6,12 @@ The most likely attacker is not a stranger. It is somebody in the same household
 
 | Who, and what they try | Answer | State |
 | --- | --- | --- |
-| A family member looks without having been allowed | Nothing is shown without a grant from the person who is seen | Core |
+| A family member looks without having been allowed | Nothing is shown without a grant from the person who is seen. The only exception is a guardian of a child's account | Core |
 | Somebody gives a grant in another person's name | Only the person who is seen can give one | Core; proof of who is asking is open |
-| Somebody holds the phone for a minute and shares with themselves | A notice on every device of the person, a list of all grants that is always visible, a reminder from time to time | Open |
+| The guardian rule is used to watch an adult | Only the person who keeps the server can set up a child's account, and only when it is made. An account that exists can not be turned into one, and one that grew up can not go back. Everybody sees the full list of who can see them | Core; showing on the screens that an account is a child's, and that its list is always one step away, is open |
+| A child is watched in secret | The list of viewers always names every guardian, and nothing from before a guardian was named is shown | Core; telling the child at that moment is open |
+| A guardian passes on what they see, or was the wrong person to name | The keeper can end it at once. What was seen can not be taken back | Core for ending; the rest is an accepted limit |
+| Somebody holds the phone for a minute and shares with themselves | A notice on every device of the person, a list of all grants that is always visible, a reminder from time to time | The list is in the core; the rest is open |
 | Somebody is pressed into sharing | Pausing and ending are always possible. A viewer gets no reason, so hidden, paused, ended and "no signal" look the same | Core; how the screens say it is open |
 | A viewer watches for a long time to find a home or a school | Hidden places in grid steps; rough views by cell and quarter of an hour | Core; an exact view with a look back still shows that a gap exists |
 | A viewer keeps what they saw | It can not be taken back. The screens must say so before sharing | Open |
@@ -21,8 +24,16 @@ The most likely attacker is not a stranger. It is somebody in the same household
 | A message, an export, a map request or a log tells a place | They have to use the same way out, and logs hold no positions | Open |
 | An erased history comes back from a backup | Erased periods are remembered and applied again after a restore | Open |
 
-Whether and how a parent may see a child who did not agree is not decided here. The core has no exception for it.
+## Children
+Decided by the founder on December 26, 2026: a parent may see a child who did not agree, only for children's accounts that he set up, and always visibly to the child. In the core that means:
 
-Internal document revision: rev.1
+- The keeper of the server sets up the account as a child's account and names each guardian. Keeping the server gives no view by itself.
+- A guardian sees the exact place of one device. A pause or a hidden place of the child does not hold for a guardian. It does hold for everybody else.
+- The child sees every guardian in the list of viewers. Nobody else gets that list.
+- When the child grew up, the keeper ends it. All guardians lose their view, for good.
+
+When a child counts as grown up is not decided here, and neither is what the law of a country asks for. Whoever installs this elsewhere has to check that.
+
+Internal document revision: rev.2
 External document version: not assigned
-Last edited: 2026-12-26T22:22:20+00:00
+Last edited: 2026-12-26T22:42:23+00:00

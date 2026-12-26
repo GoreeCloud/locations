@@ -13,7 +13,7 @@ The core is written in [Codi](https://github.com/GoreeCloud/codi), in `engine/`:
 | --- | --- |
 | `geo.codi` | Exact coordinates, distances, and the fixed grid behind rough locations |
 | `observation.codi` | Whether a device's report may be kept, and what happens when it is sent twice |
-| `sharing.codi` | Who may see where somebody is, how exactly and for how long. The answer is no unless that person said yes |
+| `sharing.codi` | Who may see where somebody is, how exactly and for how long. The answer is no unless that person said yes, or is a child with a guardian |
 
 To run the tests, build Codi at the revision named in `.github/workflows/core.yml`, then:
 
@@ -37,6 +37,6 @@ See [implemented](docs/IMPLEMENTED%20FEATURES.md) and [planned features](docs/PL
 
 Original project material: AGPL-3.0-or-later, see LICENSE. No third-party engines or assets are included. Component licenses and data attribution will be verified before reuse. No trademark license is implied.
 
-Internal document revision: rev.2
+Internal document revision: rev.3
 External document version: not assigned
-Last edited: 2026-12-26T22:21:19+00:00
+Last edited: 2026-12-26T22:42:23+00:00
