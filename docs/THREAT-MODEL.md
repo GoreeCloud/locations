@@ -8,7 +8,7 @@ The most likely attacker is not a stranger. It is somebody in the same household
 | --- | --- | --- |
 | A family member looks without having been allowed | Nothing is shown without a grant from the person who is seen. The only exception is a guardian of a child's account | Core |
 | Somebody gives a grant in another person's name | Only the person who is seen can give one | Core; proof of who is asking is open |
-| The guardian rule is used to watch an adult | Only the person who keeps the server can set up a child's account, and only when it is made. An account that exists can not be turned into one, and one that grew up can not go back. Everybody sees the full list of who can see them | Core; showing on the screens that an account is a child's, and that its list is always one step away, is open |
+| The guardian rule is used to watch an adult | Only the person who keeps the server can set up a child's account, and only when it is made. An account that exists can not be turned into one, and one that ended can not go back. It ends by itself at 18. Everybody sees the full list of who can see them | Core; showing on the screens that an account is a child's, and that its list is always one step away, is open |
 | A child is watched in secret | The list of viewers always names every guardian, and nothing from before a guardian was named is shown | Core; telling the child at that moment is open |
 | A guardian passes on what they see, or was the wrong person to name | The keeper can end it at once. What was seen can not be taken back | Core for ending; the rest is an accepted limit |
 | Somebody holds the phone for a minute and shares with themselves | A notice on every device of the person, a list of all grants that is always visible, a reminder from time to time | The list is in the core; the rest is open |
@@ -30,10 +30,12 @@ Decided by the founder on December 26, 2026: a parent may see a child who did no
 - The keeper of the server sets up the account as a child's account and names each guardian. Keeping the server gives no view by itself.
 - A guardian sees the exact place of one device. A pause or a hidden place of the child does not hold for a guardian. It does hold for everybody else.
 - The child sees every guardian in the list of viewers. Nobody else gets that list.
-- When the child grew up, the keeper ends it. All guardians lose their view, for good.
+- It ends by itself when the child turns 18, at the first moment of that day. The keeper can end it earlier. Either way all guardians lose their view, also of the past, for good. The child can see the date beforehand.
 
-When a child counts as grown up is not decided here, and neither is what the law of a country asks for. Whoever installs this elsewhere has to check that.
+The end was decided by the founder on the same day. The keeper gives the day of birth once, when the account is made. Only the moment of the 18th birthday is kept, and nothing can move it later. A wrong day of birth can therefore not be corrected, only ended early, so the screen has to ask twice.
 
-Internal document revision: rev.2
+The core trusts the clock of the server. What the law of a country asks for is not decided here. Whoever installs this elsewhere has to check that.
+
+Internal document revision: rev.3
 External document version: not assigned
-Last edited: 2026-12-26T22:42:23+00:00
+Last edited: 2026-12-26T23:23:36+00:00
