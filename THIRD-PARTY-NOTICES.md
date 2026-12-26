@@ -1,7 +1,9 @@
 # Third-party notices
 
-No third-party code, data or visual assets are included in this documentation-only baseline. The license text is the standard GNU AGPL version 3. References to other projects are informational; admission and notices remain future obligations.
+No third-party code, data or visual assets are included. The license text is the standard GNU AGPL version 3. References to other projects are informational; admission and notices remain future obligations.
 
-Internal document revision: rev.1
+The tests are run with Codi, which is built from its own repository and is not distributed here.
+
+Internal document revision: rev.2
 External document version: not assigned
-Last edited: 2026-12-26T00:01:19+00:00
+Last edited: 2026-12-26T22:21:19+00:00

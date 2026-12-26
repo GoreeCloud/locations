@@ -1,0 +1,178 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Places on the Earth and the distance between them.
+//
+// A coordinate is a whole number of ten-millionths of a degree, about one centimetre. It never changes by being stored,
+// read or compared. The fields are private, so a point outside the Earth can not be made.
+pub struct Point { lat: Int, lon: Int }
+
+pub const DEGREE = 10000000
+const PI = 3.141592653589793
+// The mean radius of the Earth (IUGG), in metres. The Earth is not quite a ball, so a distance can be off by about 0.6 %.
+const RADIUS = 6371008.8
+
+pub fn point(lat: Int, lon: Int) -> Point! {
+    if lat < -90 * DEGREE or lat > 90 * DEGREE { fail "a latitude lies between -90 and 90 degrees" }
+    if lon < -180 * DEGREE or lon > 180 * DEGREE { fail "a longitude lies between -180 and 180 degrees" }
+    // 180 degrees east and west are the same line, so there is one way to write it.
+    return Point { lat: lat, lon: if lon == 180 * DEGREE { -lon } else { lon } }
+}
+pub fn parse(lat: Text, lon: Text) -> Point! = point(try degrees(lat), try degrees(lon))
+pub fn Point.latitude(p: Point) -> Int = p.lat
+pub fn Point.longitude(p: Point) -> Int = p.lon
+
+// Reads `-93.7501234` exactly. More than seven digits after the point are rounded.
+pub fn degrees(t: Text) -> Int! {
+    let below = t.starts_with("-")
+    let from = if below { 1 } else { 0 }
+    if t.len > 40 { fail "this coordinate is too long" }
+    var whole = 0
+    var before = 0
+    var after = 0
+    var dot = false
+    var up = false
+    for i in from..t.len {
+        let b = t.byte(i)
+        if b == 46 {
+            if dot { fail "expected degrees such as -93.75" }
+            dot = true
+        } else {
+            if b < 48 or b > 57 { fail "expected degrees such as -93.75" }
+            if dot { after += 1 } else { before += 1 }
+            if before > 3 { fail "this coordinate is not on the Earth" }
+            if after <= 7 { whole = whole * 10 + b - 48 }
+            if after == 8 { up = b >= 53 }
+        }
+    }
+    if before == 0 or (dot and after == 0) { fail "expected degrees such as -93.75" }
+    for _i in (if after > 7 { 7 } else { after })..7 { whole *= 10 }
+    if up { whole += 1 }
+    return if below { -whole } else { whole }
+}
+
+// Metres along the surface, by the haversine formula.
+pub fn distance(a: Point, b: Point) -> Float {
+    let up = sine(radians(a.lat - b.lat) / 2.0)
+    let side = sine(radians(around(a.lon - b.lon)) / 2.0)
+    let h = up * up + cosine(radians(a.lat)) * cosine(radians(b.lat)) * side * side
+    if h >= 1.0 { return RADIUS * PI }
+    let near = sqrt(h)
+    let far = sqrt(1.0 - h)
+    return 2.0 * RADIUS * (if near <= far { arctangent(near / far) } else { PI / 2.0 - arctangent(far / near) })
+}
+// The short way around the Earth.
+fn around(d: Int) -> Int = if d > 180 * DEGREE { d - 360 * DEGREE } else { if d < -180 * DEGREE { d + 360 * DEGREE } else { d } }
+fn radians(d: Int) -> Float = to_float(d) * PI / 1800000000.0
+// Up to a quarter turn each way, which is all that is needed here.
+fn sine(x: Float) -> Float {
+    var term = x
+    var sum = x
+    for i in 1..12 {
+        term *= -(x * x) / to_float(2 * i * (2 * i + 1))
+        sum += term
+    }
+    return sum
+}
+fn cosine(x: Float) -> Float = sine(PI / 2.0 - (if x < 0.0 { -x } else { x }))
+// From 0 to 1. Halving the angle twice makes the row of terms short.
+fn arctangent(t: Float) -> Float {
+    let once = t / (1.0 + sqrt(1.0 + t * t))
+    let x = once / (1.0 + sqrt(1.0 + once * once))
+    var power = x
+    var sum = x
+    for i in 1..13 {
+        power *= -(x * x)
+        sum += power / to_float(2 * i + 1)
+    }
+    return 4.0 * sum
+}
+
+// A fixed grid. Everything in one cell looks the same from outside, so watching for longer tells nothing more about where
+// in the cell somebody is. Random noise would not do: it averages out.
+//
+// `size` is the height of a cell. Toward the poles the lines of longitude come together, so cells there span more of them.
+pub fn middle(p: Point, size: Int) -> Point! {
+    if size < 1 or size > 10 * DEGREE or 45 * DEGREE % size != 0 { fail "this size does not fit the grid" }
+    let rows = 180 * DEGREE / size
+    let row = if p.lat == 90 * DEGREE { rows - 1 } else { (p.lat + 90 * DEGREE) / size }
+    let lat = row * size + size / 2 - 90 * DEGREE
+    let width = size * spread(lat)
+    if 360 * DEGREE % width != 0 { fail "this size does not fit the grid" }
+    return point(lat, (p.lon + 180 * DEGREE) / width * width + width / 2 - 180 * DEGREE)
+}
+fn spread(lat: Int) -> Int {
+    let far = if lat < 0 { -lat } else { lat }
+    if far < 60 * DEGREE { return 1 }
+    if far < 75 * DEGREE { return 2 }
+    if far < 82 * DEGREE { return 4 }
+    if far < 86 * DEGREE { return 8 }
+    return 16
+}
+// No place in a cell is farther than this from its middle, in metres. A degree is at most 111195.1 m on this ball. Close
+// to the poles a cell can be 1.12 times as wide as it is high, which makes half its diagonal 0.751 of its height.
+pub fn reach(size: Int) -> Float = to_float(size) / 10000000.0 * 111195.1 * 0.76
+
+fn bad(t: Text) -> Bool {
+    let n = degrees(t) catch _ { 9999999999 }
+    return n == 9999999999
+}
+test "coordinates are read exactly" {
+    expect (try degrees("-93.7501234")) == -937501234
+    expect (try degrees("0")) == 0 and (try degrees("-0.0")) == 0 and (try degrees("7.5")) == 75000000
+    expect (try degrees("32.12345674999")) == 321234567 and (try degrees("32.12345675")) == 321234568
+    expect (try degrees("-179.99999999")) == -1800000000
+    for t in ["", "-", ".", "5.", ".5", "+5", "1e2", "1,5", " 5", "5 ", "--5", "1.2.3", "NaN", "inf", "0x10", "1234", "٣"] { expect bad(t) }
+    expect bad("1.00000000000000000000000000000000000000000000")
+}
+test "no point outside the Earth" {
+    for p in [[900000001, 0], [-900000001, 0], [0, 1800000001], [0, -1800000001], [9223372036854775807, 0]] {
+        let made = point(p[0], p[1]) catch _ { Point { lat: 1, lon: 1 } }
+        expect made == Point { lat: 1, lon: 1 }
+    }
+    expect (try parse("10", "180")) == (try parse("10", "-180"))
+}
+test "distances that are known" {
+    let origin = try parse("0", "0")
+    expect distance(origin, origin) == 0.0
+    let half = distance(origin, try parse("0", "180"))
+    expect half > 20015114.0 and half < 20015115.0
+    expect distance(try parse("90", "0"), try parse("90", "77")) < 0.001
+    let line = distance(try parse("10", "179.9999"), try parse("10", "-179.9999"))
+    expect line > 21.8 and line < 22.0
+    let a = try parse("32.5", "-93.7")
+    let b = try parse("48.85", "2.35")
+    expect distance(a, b) == distance(b, a)
+}
+test "a cell hides where in it somebody is" {
+    let a = try middle(try parse("32.5001", "-93.7001"), 100000)
+    expect a == (try middle(try parse("32.5099", "-93.7099"), 100000))
+    expect a != (try middle(try parse("32.5101", "-93.7001"), 100000))
+}
+test "every cell is wide enough and no place in it is too far from its middle" {
+    for size in [50000, 100000, 1000000] {
+        for lat in -90..91 {
+            for lon in [-1800000000, -1799999999, -937512345, -1, 0, 1, 499999, 1234567890, 1799999999] {
+                for off in [-1, 0, 1, 33333] {
+                    let n = lat * DEGREE + off
+                    if n >= -90 * DEGREE and n <= 90 * DEGREE {
+                        let p = try point(n, lon)
+                        let m = try middle(p, size)
+                        expect distance(p, m) <= reach(size)
+                        expect (try middle(m, size)) == m
+                        // East to west, at least half as wide as it is high, up to 88 degrees.
+                        if lat > -88 and lat < 88 {
+                            let next = try point(m.lat, around(m.lon + size * spread(m.lat)))
+                            expect distance(m, next) > to_float(size) / 10000000.0 * 111195.0 * 0.48
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+test "a size that does not fit is refused" {
+    let p = try parse("1", "1")
+    for size in [0, -100000, 70000, 200000000] {
+        let m = middle(p, size) catch _ { p }
+        expect m == p
+    }
+}
