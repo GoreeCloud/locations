@@ -7,10 +7,11 @@
 // out. A live map, a history, an export and a message all have to use it, so none of them can forget a hidden place.
 use geo
 use observation
+use std.time
 
 pub enum Precision { Exact, Area, City }
 // `device` is the one that speaks for the person. A tablet that stays at home would otherwise tell where home is.
-pub struct Sharing { owner: Text, device: Text?, keeper: Text?, guards: List[Guard], grants: List[Grant], hidden: List[Hidden], pauses: List[Pause] }
+pub struct Sharing { owner: Text, device: Text?, keeper: Text?, grown: Int, guards: List[Guard], grants: List[Grant], hidden: List[Hidden], pauses: List[Pause] }
 // `back` is how far the viewer may look back, in milliseconds. With 0 there is only the latest point.
 struct Grant { viewer: Text, precision: Precision, from: Int, until: Int?, back: Int, ended: Int? }
 // A guardian of a child. `device` is the one that is followed for this guardian, whatever the child chose.
@@ -32,25 +33,38 @@ const STEP = 50000
 // that moved to the next cell the moment somebody crossed its edge would tell exactly where they are.
 pub const QUARTER = 900000
 
-pub fn nothing_shared(owner: Text) -> Sharing! = Sharing { owner: try observation.name(owner), device: Option.None, keeper: Option.None, guards: [], grants: [], hidden: [], pauses: [] }
+pub fn nothing_shared(owner: Text) -> Sharing! = Sharing { owner: try observation.name(owner), device: Option.None, keeper: Option.None, grown: 0, guards: [], grants: [], hidden: [], pauses: [] }
 // A child's account. `keeper` is who keeps this server, and only they can set one up. There is no way to turn an account
 // that exists into a child's account, so nobody becomes visible later without saying yes.
-pub fn child(owner: Text, by: Text, keeper: Text) -> Sharing! {
+//
+// `born` is a day such as `2015-03-04`, and `clock` is how far the clocks at home will be from UTC on the 18th birthday,
+// such as `-06:00`. The guardians lose their view when that day begins. Only that moment is kept, not the day of birth, and
+// nothing can move it.
+pub fn child(owner: Text, by: Text, keeper: Text, born: Text, clock: Text, now: Int) -> Sharing! {
     if by != keeper { fail "only the person who keeps this server can set up a child's account" }
     if by == owner { fail "nobody can set up themselves as a child" }
     var s = try nothing_shared(owner)
     s.keeper = Option.Some(try observation.name(keeper))
+    s.grown = try eighteen(born, clock, now)
+    if s.grown <= now { fail "this person is 18 already" }
     return s
 }
-pub fn Sharing.is_child(s: Sharing) -> Bool = s.keeper.is_some()
-fn Sharing.kept(s: Sharing, by: Text) -> ! {
-    if not s.is_child() { fail "only a child's account can have a guardian" }
+// The moment when somebody turns 18. Who was born on February 29th does so on March 1st.
+fn eighteen(born: Text, clock: Text, now: Int) -> Int! {
+    if born.len != 10 or clock.len != 6 { fail "expected a day such as 2015-03-04 and a clock such as -06:00" }
+    if (try time.parse(born + "T00:00:00" + clock)).ns / 1000000 > now { fail "this day of birth is in the future" }
+    let day = if born.slice(4, 10) == "-02-29" { "-03-01" } else { born.slice(4, 10) }
+    return (try time.parse("{try born.slice(0, 4).parse_int() + 18}" + day + "T00:00:00" + clock)).ns / 1000000
+}
+pub fn Sharing.is_child(s: Sharing, now: Int) -> Bool = s.keeper.is_some() and now < s.grown
+fn Sharing.kept(s: Sharing, by: Text, now: Int) -> ! {
+    if not s.is_child(now) { fail "only a child's account can have a guardian" }
     if s.keeper != Option.Some(by) { fail "only the person who set up this account can decide this" }
 }
 // The child does not have to agree, and neither a pause nor a hidden place of the child holds for a guardian. Nothing from
 // before this moment is shown.
 pub fn Sharing.guard(var s: Sharing, by: Text, guardian: Text, device: Text, now: Int, back: Int) -> ! {
-    try s.kept(by)
+    try s.kept(by, now)
     let adult = try observation.name(guardian)
     if adult == s.owner { fail "a child can not be their own guardian" }
     if back < 0 { fail "looking back can not be less than nothing" }
@@ -59,21 +73,21 @@ pub fn Sharing.guard(var s: Sharing, by: Text, guardian: Text, device: Text, now
     s.guards.push(Guard { guardian: adult, device: try observation.name(device), from: now, back: back, ended: false })
 }
 // A guardian can also step back alone.
-pub fn Sharing.unguard(var s: Sharing, by: Text, guardian: Text) -> ! {
-    if by != guardian { try s.kept(by) }
+pub fn Sharing.unguard(var s: Sharing, by: Text, guardian: Text, now: Int) -> ! {
+    if by != guardian { try s.kept(by, now) }
     for i in 0..s.guards.len { if s.guards[i].guardian == guardian { s.guards[i].ended = true } }
 }
-// The account becomes like any other. All guardians lose their view, and there is no way back.
-pub fn Sharing.grow_up(var s: Sharing, by: Text) -> ! {
-    try s.kept(by)
-    for i in 0..s.guards.len { s.guards[i].ended = true }
+// Ends it before the 18th birthday. The account becomes like any other, all guardians lose their view, and there is no way
+// back.
+pub fn Sharing.grow_up(var s: Sharing, by: Text, now: Int) -> ! {
+    try s.kept(by, now)
     s.keeper = Option.None
 }
 // Everybody who can see this person now, guardians first. It is for that person alone, and nothing can leave a line out.
 pub fn Sharing.viewers(s: Sharing, by: Text, now: Int) -> List[Viewer]! {
     try s.only(by)
     var all: List[Viewer] = []
-    for w in s.guards { if not w.ended { all.push(Viewer { name: w.guardian, guardian: true, precision: Precision.Exact, back: w.back, until: Option.None }) } }
+    for w in s.guards { if s.is_child(now) and not w.ended { all.push(Viewer { name: w.guardian, guardian: true, precision: Precision.Exact, back: w.back, until: Option.Some(s.grown) }) } }
     for g in s.grants { if g.counts(g.viewer, now) { all.push(Viewer { name: g.viewer, guardian: false, precision: g.precision, back: g.back, until: g.until }) } }
     return all
 }
@@ -152,7 +166,7 @@ pub fn Sharing.shown(s: Sharing, viewer: Text, points: List[observation.Observat
     if viewer == s.owner { return all.map(fn(o) = exact(o)) }
     // A guardian's view is what the guardianship says. A grant from the child adds nothing to it.
     for w in s.guards {
-        if w.guardian == viewer and not w.ended {
+        if s.is_child(now) and w.guardian == viewer and not w.ended {
             let own = all.filter(fn(o) = o.source() == w.device)
             let first = if w.back == 0 and own.len > 0 { own[own.len - 1].time() } else { now - w.back }
             return own.filter(fn(o) = o.time() >= first and o.time() >= w.from).map(fn(o) = exact(o))
@@ -399,7 +413,7 @@ test "points of somebody else are never mixed in" {
     expect said == "these are points of somebody else"
 }
 fn kim() -> Sharing! {
-    var s = try child("kim", "ada", "ada")
+    var s = try child("kim", "ada", "ada", "2015-03-04", "-06:00", NOW - 3 * HOUR)
     try s.guard("ada", "bo", "phone", NOW - 3 * HOUR, 24 * HOUR)
     return s
 }
@@ -407,14 +421,14 @@ fn way() -> List[observation.Observation]! = [try whose("kim", "10.5012", "20.25
 test "only the person who keeps the server can set up a child's account" {
     for by in ["bo", "kim", "", "admin"] {
         var said = ""
-        let _s = child("kim", by, "ada") catch why {
+        let _s = child("kim", by, "ada", "2015-03-04", "-06:00", NOW) catch why {
             said = why
             try nothing_shared("kim")
         }
         expect said == "only the person who keeps this server can set up a child's account"
     }
-    let self = child("ada", "ada", "ada") catch _ { try nothing_shared("ada") }
-    expect not self.is_child() and (try child("kim", "ada", "ada")).is_child()
+    let self = child("ada", "ada", "ada", "2015-03-04", "-06:00", NOW) catch _ { try nothing_shared("ada") }
+    expect not self.is_child(NOW) and (try child("kim", "ada", "ada", "2015-03-04", "-06:00", NOW - 3 * HOUR)).is_child(NOW)
 }
 test "a guardian sees a child who did not agree, and nobody else does" {
     let s = try kim()
@@ -452,7 +466,7 @@ test "a child always sees who can see them, and only the child gets that list" {
     }
 }
 test "a guardian sees nothing from before, only the look back, and only the followed device" {
-    var s = try child("kim", "ada", "ada")
+    var s = try child("kim", "ada", "ada", "2015-03-04", "-06:00", NOW - 3 * HOUR)
     try s.guard("ada", "bo", "phone", NOW - HOUR, 24 * HOUR)
     expect (try s.shown("bo", try way(), NOW)).len == 2
     try s.guard("ada", "cy", "phone", NOW - 3 * HOUR, HOUR)
@@ -468,16 +482,16 @@ test "nobody but the keeper can name or remove a guardian" {
         var s = try kim()
         s.guard(by, "cy", "phone", 0, 24 * HOUR) catch _ {}
         expect (try s.shown("cy", try way(), NOW)).len == 0
-        s.grow_up(by) catch _ {}
-        expect s.is_child()
+        s.grow_up(by, NOW) catch _ {}
+        expect s.is_child(NOW)
         if by != "bo" {
-            s.unguard(by, "bo") catch _ {}
+            s.unguard(by, "bo", NOW) catch _ {}
             expect (try s.shown("bo", try way(), NOW)).len == 3
         }
     }
     for by in ["ada", "bo"] {
         var s = try kim()
-        try s.unguard(by, "bo")
+        try s.unguard(by, "bo", NOW)
         expect (try s.shown("bo", try way(), NOW)).len == 0 and (try s.viewers("kim", NOW)).len == 0
     }
 }
@@ -491,9 +505,50 @@ test "an account that is not a child's can never have a guardian" {
     expect (try s.shown("bo", try walk(), NOW)).len == 0
     // Growing up ends it for good.
     var k = try kim()
-    try k.grow_up("ada")
-    expect not k.is_child() and (try k.shown("bo", try way(), NOW)).len == 0
+    try k.grow_up("ada", NOW)
+    expect not k.is_child(NOW) and (try k.shown("bo", try way(), NOW)).len == 0
     var said = ""
     k.guard("ada", "bo", "phone", NOW, 0) catch why { said = why }
     expect said == "only a child's account can have a guardian"
+}
+test "guardians lose their view when the 18th birthday begins, and nothing extends it" {
+    let birthday = (try time.parse("2033-03-04T06:00:00Z")).ns / 1000000
+    var s = try kim()
+    try s.follow("kim", "phone")
+    let _g = try s.give("kim", "cy", Precision.Exact, birthday - HOUR, Option.None, 24 * HOUR)
+    let points = [try whose("kim", "10.5", "20.25", birthday - 2 * HOUR, 5.0), try whose("kim", "10.6", "20.25", birthday - 1, 5.0)]
+    expect (try s.shown("bo", points, birthday - 1)).len == 2 and (try s.viewers("kim", birthday - 1)).len == 2
+    // The child can see beforehand when it ends.
+    expect (try s.viewers("kim", NOW))[0].until == Option.Some(birthday)
+    // From that moment on also nothing of the past. What the person allowed on their own stays.
+    expect (try s.shown("bo", points, birthday)).len == 0 and (try s.shown("cy", points, birthday)).len == 1
+    let left = try s.viewers("kim", birthday)
+    expect left.len == 1 and left[0].name == "cy"
+    var said = ""
+    s.guard("ada", "di", "phone", birthday, 0) catch why { said = why }
+    expect said == "only a child's account can have a guardian"
+    expect (try s.shown("di", points, birthday)).len == 0
+}
+test "the day of birth has to be a real day of somebody under 18" {
+    let at = (try time.parse("2026-12-26T16:00:00Z")).ns / 1000000
+    for born in ["2008-12-26", "2008-12-25", "1990-01-01", "2026-12-27", "2015-02-29", "2015-13-01", "2015-3-4", "", "2015-03-04T", "abcd-01-01", "-015-01-01"] {
+        let s = child("kim", "ada", "ada", born, "-06:00", at) catch _ { try nothing_shared("kim") }
+        expect not s.is_child(at)
+    }
+    for born in ["2008-12-26", "1990-01-01"] {
+        var said = ""
+        let _s = child("kim", "ada", "ada", born, "-06:00", at) catch why {
+            said = why
+            try nothing_shared("kim")
+        }
+        expect said == "this person is 18 already"
+    }
+    for clock in ["", "Z", "-6:00", "-06:0x", "-0600 "] {
+        let s = child("kim", "ada", "ada", "2015-03-04", clock, at) catch _ { try nothing_shared("kim") }
+        expect not s.is_child(at)
+    }
+    expect (try child("kim", "ada", "ada", "2008-12-27", "-06:00", at)).is_child(at) and (try child("kim", "ada", "ada", "2026-12-26", "-06:00", at)).is_child(at)
+    let leap = try child("kim", "ada", "ada", "2012-02-29", "+00:00", at)
+    let first = (try time.parse("2030-03-01T00:00:00Z")).ns / 1000000
+    expect leap.is_child(first - 1) and not leap.is_child(first)
 }
