@@ -1,0 +1,39 @@
+name: core
+on:
+  pull_request:
+  push:
+    branches: [main]
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+permissions:
+  contents: read
+jobs:
+  core:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CODI: 1f050263a2e5f610f72a16bbd9b139dda830c873
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Build Codi at a fixed revision
+        run: |
+          git init -q "$RUNNER_TEMP/codi"
+          git -C "$RUNNER_TEMP/codi" fetch -q --depth 1 https://github.com/GoreeCloud/codi.git "$CODI"
+          git -C "$RUNNER_TEMP/codi" checkout -q --detach FETCH_HEAD
+          test "$(git -C "$RUNNER_TEMP/codi" rev-parse HEAD)" = "$CODI"
+          rustup toolchain install 1.97.0 --profile minimal
+          cargo +1.97.0 build --locked --release --manifest-path "$RUNNER_TEMP/codi/Cargo.toml"
+          echo "$RUNNER_TEMP/codi/target/release" >> "$GITHUB_PATH"
+      - name: Format and test the core
+        run: |
+          for f in geo observation sharing measure; do codi format --check "engine/$f.codi"; done
+          for f in geo observation sharing; do codi test "engine/$f.codi" --check-memory; done
+      - name: Compare distances with Python
+        run: |
+          codi build engine/measure.codi -o "$RUNNER_TEMP/measure"
+          python3 tests/distances.py "$RUNNER_TEMP/measure"
+      - name: Every safety rule is protected by a test
+        run: python3 tests/broken_rules.py codi

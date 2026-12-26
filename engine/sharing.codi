@@ -1,0 +1,343 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Who may see where somebody is, how exactly, and for how long.
+//
+// The answer is no unless the person said yes. Being family, owning the device or running the server gives nobody a view:
+// none of these is even asked here. All that a person decided is one value with private fields, and `shown` is the only way
+// out. A live map, a history, an export and a message all have to use it, so none of them can forget a hidden place.
+use geo
+use observation
+
+pub enum Precision { Exact, Area, City }
+// `device` is the one that speaks for the person. A tablet that stays at home would otherwise tell where home is.
+pub struct Sharing { owner: Text, device: Text?, grants: List[Grant], hidden: List[Hidden], pauses: List[Pause] }
+// `back` is how far the viewer may look back, in milliseconds. With 0 there is only the latest point.
+struct Grant { viewer: Text, precision: Precision, from: Int, until: Int?, back: Int, ended: Int? }
+struct Hidden { middle: geo.Point, radius: Float, removed: Bool }
+struct Pause { from: Int, until: Int? }
+// What a viewer gets. There is no device, speed or course in it, and nothing says that something was left out.
+pub struct Seen { pub place: geo.Point, pub precision: Precision, pub radius: Float, pub time: Int }
+
+const MOST = 1000
+const AREA = 100000
+const CITY = 1000000
+// Hidden places are hidden in steps of this size, about 550 m, so that the edge of what is missing does not draw a circle
+// around somebody's home.
+const STEP = 50000
+// Without exact precision there is one point for each quarter of an hour, and it comes when that quarter is over. A point
+// that moved to the next cell the moment somebody crossed its edge would tell exactly where they are.
+pub const QUARTER = 900000
+
+pub fn nothing_shared(owner: Text) -> Sharing! = Sharing { owner: try observation.name(owner), device: Option.None, grants: [], hidden: [], pauses: [] }
+fn Sharing.only(s: Sharing, by: Text) -> ! { if by != s.owner { fail "only the person who is seen can decide this" } }
+
+// Until a device was chosen, others see nothing. After a change they no longer see what the old one recorded.
+pub fn Sharing.follow(var s: Sharing, by: Text, device: Text) -> ! {
+    try s.only(by)
+    s.device = Option.Some(try observation.name(device))
+}
+// Gives back the number of the grant. A grant never reaches back to before it was given.
+pub fn Sharing.give(var s: Sharing, by: Text, viewer: Text, precision: Precision, now: Int, until: Int?, back: Int) -> Int! {
+    try s.only(by)
+    let who = try observation.name(viewer)
+    if who == s.owner { fail "nobody has to share with themselves" }
+    if back < 0 { fail "looking back can not be less than nothing" }
+    match until {
+        Some(end) => if end <= now { fail "this would be over before it begins" },
+        None => {}
+    }
+    if s.grants.len >= MOST { fail "too many grants" }
+    s.grants.push(Grant { viewer: who, precision: precision, from: now, until: until, back: back, ended: Option.None })
+    return s.grants.len - 1
+}
+// The person who is seen can end a grant, and so can the one who sees.
+pub fn Sharing.end(var s: Sharing, by: Text, number: Int, now: Int) -> ! {
+    if number < 0 or number >= s.grants.len or (by != s.owner and by != s.grants[number].viewer) { fail "there is no such grant" }
+    if not s.grants[number].ended.is_some() { s.grants[number].ended = Option.Some(now) }
+}
+pub fn Sharing.hide(var s: Sharing, by: Text, middle: geo.Point, radius: Float) -> Int! {
+    try s.only(by)
+    if not (radius > 0.0 and radius <= 100000.0) { fail "a hidden place has a radius above 0 and up to 100000 metres" }
+    if s.hidden.len >= MOST { fail "too many hidden places" }
+    s.hidden.push(Hidden { middle: middle, radius: radius, removed: false })
+    return s.hidden.len - 1
+}
+pub fn Sharing.unhide(var s: Sharing, by: Text, number: Int) -> ! {
+    try s.only(by)
+    if number < 0 or number >= s.hidden.len { fail "there is no such hidden place" }
+    s.hidden[number].removed = true
+}
+// While this lasts nobody else sees anything, and what is recorded meanwhile is not shown later either.
+pub fn Sharing.pause(var s: Sharing, by: Text, now: Int) -> ! {
+    try s.only(by)
+    if s.paused() { return }
+    if s.pauses.len >= MOST { fail "too many pauses" }
+    s.pauses.push(Pause { from: now, until: Option.None })
+}
+pub fn Sharing.resume(var s: Sharing, by: Text, now: Int) -> ! {
+    try s.only(by)
+    if not s.paused() { return }
+    let last = s.pauses.len - 1
+    if now < s.pauses[last].from { fail "a pause can not end before it began" }
+    s.pauses[last].until = Option.Some(now)
+}
+pub fn Sharing.paused(s: Sharing) -> Bool = s.pauses.any(fn(p) = not p.until.is_some())
+
+fn Grant.counts(g: Grant, viewer: Text, now: Int) -> Bool = g.viewer == viewer and not g.ended.is_some() and g.from <= now and now < g.until.otherwise(now + 1)
+
+fn Sharing.may_show(s: Sharing, o: observation.Observation) -> Bool! {
+    let t = o.time()
+    if s.pauses.any(fn(p) = p.from <= t and t <= p.until.otherwise(t)) { return false }
+    let cell = try geo.middle(o.at(), STEP)
+    for h in s.hidden {
+        // A vague point may be inside although its middle is not.
+        if not h.removed and geo.distance(cell, h.middle) <= h.radius + geo.reach(STEP) + o.radius() { return false }
+    }
+    return true
+}
+
+// What `viewer` may see of these observations at this moment, from old to new. Nothing allowed and nothing there look the
+// same. The observations may come in any order and all have to belong to the person this is about.
+pub fn Sharing.shown(s: Sharing, viewer: Text, points: List[observation.Observation], now: Int) -> List[Seen]! {
+    for o in points { if o.owned_by() != s.owner { fail "these are points of somebody else" } }
+    let all = points.filter(fn(o) = o.time() <= now + observation.AHEAD).sorted_by(fn(a, b) = a.time() < b.time())
+    if viewer == s.owner { return all.map(fn(o) = exact(o)) }
+    let sorted = all.filter(fn(o) = s.device == Option.Some(o.source()))
+    var seen: List[Seen] = []
+    if s.paused() { return seen }
+    let grants = s.grants.filter(fn(g) = g.counts(viewer, now))
+    if grants.len == 0 { return seen }
+    let quarter = now / QUARTER
+    for i in 0..sorted.len {
+        let o = sorted[i]
+        let t = o.time()
+        let slot = t / QUARTER
+        let newest = i + 1 == sorted.len
+        // The last point of a quarter that is over, and whether a later quarter that is over has one too.
+        let settled = slot < quarter and (newest or sorted[i + 1].time() / QUARTER > slot)
+        let newest_settled = settled and (newest or sorted[i + 1].time() / QUARTER >= quarter)
+        var best = 0
+        for g in grants {
+            let level = match g.precision { Exact => 3, Area => 2, City => 1 }
+            let ready = if level == 3 { true } else { settled }
+            // If the latest point is hidden, the one before it does not take its place: that would tell where somebody
+            // went out of sight.
+            let latest = if level == 3 { newest } else { newest_settled }
+            let wanted = if g.back == 0 { latest } else { now - t <= g.back }
+            if t >= g.from and ready and wanted and level > best { best = level }
+        }
+        if best > 0 and (try s.may_show(o)) {
+            seen.push(if best == 3 { exact(o) } else { try rough(o, if best == 2 { Precision.Area } else { Precision.City }) })
+        }
+    }
+    return seen
+}
+fn exact(o: observation.Observation) -> Seen = Seen { place: o.at(), precision: Precision.Exact, radius: o.radius(), time: o.time() }
+fn rough(o: observation.Observation, p: Precision) -> Seen! {
+    let size = if p == Precision.Area { AREA } else { CITY }
+    return Seen { place: try geo.middle(o.at(), size), precision: p, radius: geo.reach(size) * vague(o.radius() / geo.reach(size)), time: (o.time() / QUARTER + 1) * QUARTER }
+}
+
+// How many times wider the circle gets when the device itself was not sure. Whole steps, so that this tells little.
+fn vague(share: Float) -> Float = if share < 0.1 { 1.0 } else { to_float(to_int(share) + 2) }
+
+// All people and places below are made up.
+const NOW = 1798300800000
+const HOUR = 3600000
+fn spot(lat: Text, lon: Text, t: Int) -> observation.Observation! = whose("ada", lat, lon, t, 5.0)
+fn whose(owner: Text, lat: Text, lon: Text, t: Int, accuracy: Float) -> observation.Observation! {
+    let r = observation.Report { id: "p-{t}", device: "phone", latitude: lat, longitude: lon, recorded: t, accuracy: accuracy, speed: Option.Some(12.0), course: Option.None }
+    return observation.admit(r, try observation.enroll("phone", owner, 0), t)
+}
+fn ada() -> Sharing! {
+    var s = try nothing_shared("ada")
+    try s.follow("ada", "phone")
+    return s
+}
+fn walk() -> List[observation.Observation]! = [try spot("10.5012", "20.2512", NOW - 2 * HOUR), try spot("10.5123", "20.2623", NOW - HOUR), try spot("10.5234", "20.2734", NOW - 1000)]
+
+test "nobody sees anything unless it was given" {
+    let s = try nothing_shared("ada")
+    for viewer in ["bo", "admin", "root", "", "Ada", "ada "] { expect (try s.shown(viewer, try walk(), NOW)).len == 0 }
+    expect (try s.shown("ada", try walk(), NOW)).len == 3
+}
+test "a grant is for one viewer and only the owner can give it" {
+    var s = try ada()
+    let _g = try s.give("ada", "bo", Precision.Exact, NOW - 3 * HOUR, Option.None, 24 * HOUR)
+    expect (try s.shown("bo", try walk(), NOW)).len == 3
+    expect (try s.shown("cy", try walk(), NOW)).len == 0
+    for by in ["bo", "admin", ""] {
+        let n = s.give(by, "cy", Precision.Exact, NOW, Option.None, 0) catch _ { -1 }
+        expect n == -1
+    }
+    expect (try s.shown("cy", try walk(), NOW)).len == 0
+    let themselves = s.give("ada", "ada", Precision.City, NOW, Option.None, 0) catch _ { -1 }
+    expect themselves == -1
+}
+test "a grant does not reach back to before it was given" {
+    var s = try ada()
+    let _g = try s.give("ada", "bo", Precision.Exact, NOW - HOUR, Option.None, 1000 * HOUR)
+    let seen = try s.shown("bo", try walk(), NOW)
+    expect seen.len == 2 and seen[0].time == NOW - HOUR
+}
+test "looking back ends where the grant says" {
+    var s = try ada()
+    let _g = try s.give("ada", "bo", Precision.Exact, 0, Option.None, HOUR)
+    expect (try s.shown("bo", try walk(), NOW)).len == 2
+    expect (try s.shown("bo", try walk(), NOW + 1)).len == 1
+}
+test "an ended or expired grant shows nothing at all, also of the past" {
+    var s = try ada()
+    let g = try s.give("ada", "bo", Precision.Exact, 0, Option.Some(NOW + 1), 24 * HOUR)
+    expect (try s.shown("bo", try walk(), NOW)).len == 3 and (try s.shown("bo", try walk(), NOW + 1)).len == 0
+    try s.end("ada", g, NOW)
+    expect (try s.shown("bo", try walk(), NOW)).len == 0
+    let empty = s.give("ada", "bo", Precision.Exact, NOW, Option.Some(NOW), 0) catch _ { -1 }
+    expect empty == -1
+}
+test "the viewer can end a grant too, and nobody else" {
+    var s = try ada()
+    let g = try s.give("ada", "bo", Precision.Exact, 0, Option.None, 24 * HOUR)
+    for by in ["cy", "admin", ""] {
+        var said = ""
+        s.end(by, g, NOW) catch why { said = why }
+        expect said == "there is no such grant"
+    }
+    expect (try s.shown("bo", try walk(), NOW)).len == 3
+    try s.end("bo", g, NOW)
+    expect (try s.shown("bo", try walk(), NOW)).len == 0
+}
+test "without a look back there is only the latest point" {
+    var s = try ada()
+    let _g = try s.give("ada", "bo", Precision.Exact, 0, Option.None, 0)
+    let seen = try s.shown("bo", (try walk()).reversed(), NOW)
+    expect seen.len == 1 and seen[0].time == NOW - 1000
+}
+test "a hidden place is hidden in every kind of view" {
+    for back in [0, 24 * HOUR] {
+        for p in [Precision.Exact, Precision.Area, Precision.City] {
+            var s = try ada()
+            let _g = try s.give("ada", "bo", p, 0, Option.None, back)
+            let h = try s.hide("ada", try geo.parse("10.5234", "20.2734"), 100.0)
+            let later = NOW + HOUR
+            for seen in try s.shown("bo", try walk(), later) { expect seen.time < NOW - HOUR + QUARTER + 1 }
+            // The point before it does not take the place of the latest one.
+            if back == 0 { expect (try s.shown("bo", try walk(), later)).len == 0 }
+            expect (try s.shown("ada", try walk(), later)).len == 3
+            s.unhide("bo", h) catch _ {}
+            if back == 0 { expect (try s.shown("bo", try walk(), later)).len == 0 }
+            try s.unhide("ada", h)
+            expect (try s.shown("bo", try walk(), later)).len == (if back == 0 { 1 } else { 3 })
+        }
+    }
+}
+test "a vague point near a hidden place is hidden as well" {
+    var s = try ada()
+    let _g = try s.give("ada", "bo", Precision.Exact, 0, Option.None, HOUR)
+    let _h = try s.hide("ada", try geo.parse("10.5", "20.25"), 100.0)
+    expect (try s.shown("bo", [try whose("ada", "10.52", "20.25", NOW, 5.0)], NOW)).len == 1
+    expect (try s.shown("bo", [try whose("ada", "10.52", "20.25", NOW, 3000.0)], NOW)).len == 0
+}
+test "nothing inside a hidden place gets out, and the edge follows the grid" {
+    var s = try ada()
+    let _g = try s.give("ada", "bo", Precision.Exact, 0, Option.None, HOUR)
+    let home = try geo.parse("10.5021", "179.9993")
+    let _h = try s.hide("ada", home, 700.0)
+    var out = 0
+    for i in -40..41 {
+        for j in -40..41 {
+            let east = home.longitude() + j * 5000
+            let p = try geo.point(home.latitude() + i * 5000, if east > 1800000000 { east - 3600000000 } else { east })
+            let r = observation.Report { id: "p", device: "phone", latitude: decimal(p.latitude()), longitude: decimal(p.longitude()), recorded: NOW, accuracy: 1.0, speed: Option.None, course: Option.None }
+            let o = try observation.admit(r, try observation.enroll("phone", "ada", 0), NOW)
+            expect o.at() == p
+            let visible = (try s.shown("bo", [o], NOW)).len == 1
+            if visible {
+                out += 1
+                expect geo.distance(p, home) > 700.0
+            }
+            let same = geo.distance(try geo.middle(p, STEP), home) > 700.0 + geo.reach(STEP) + 1.0
+            expect visible == same
+        }
+    }
+    expect out > 1000
+}
+fn decimal(n: Int) -> Text {
+    let a = if n < 0 { -n } else { n }
+    let part = "{a % 10000000 + 10000000}"
+    return (if n < 0 { "-" } else { "" }) + "{a / 10000000}." + part.slice(1, 8)
+}
+test "during a pause nobody sees anything, and the pause stays private afterwards" {
+    var s = try ada()
+    let _g = try s.give("ada", "bo", Precision.Exact, 0, Option.None, 24 * HOUR)
+    s.pause("bo", NOW - 90 * 60000) catch _ {}
+    expect not s.paused()
+    try s.pause("ada", NOW - 90 * 60000)
+    expect (try s.shown("bo", try walk(), NOW - 80 * 60000)).len == 0
+    s.resume("bo", NOW) catch _ {}
+    expect s.paused()
+    try s.resume("ada", NOW - 30 * 60000)
+    let seen = try s.shown("bo", try walk(), NOW)
+    expect seen.len == 2 and seen[0].time == NOW - 2 * HOUR and seen[1].time == NOW - 1000
+    expect (try s.shown("ada", try walk(), NOW)).len == 3
+}
+test "a rough view tells the cell and the quarter and nothing more" {
+    for p in [Precision.Area, Precision.City] {
+        var s = try ada()
+        let _g = try s.give("ada", "bo", p, 0, Option.None, 24 * HOUR)
+        let start = NOW / QUARTER * QUARTER
+        let a = [try spot("10.5012", "20.2512", start + 1), try spot("10.5555", "20.2555", start + 60000)]
+        let b = [try spot("10.5555", "20.2555", start + 5), try spot("10.5049", "20.2549", start + 40000), try spot("10.5501", "20.2501", start + 899999)]
+        // Nothing before the quarter is over. Then two different ways through the same last cell look the same.
+        expect (try s.shown("bo", a, start + 899999)).len == 0
+        let one = try s.shown("bo", a, start + QUARTER)
+        let two = try s.shown("bo", b, start + QUARTER)
+        expect one.len == 1 and two.len == 1
+        expect one[0].place == two[0].place and one[0].time == two[0].time and one[0].radius == two[0].radius
+        expect one[0].time == start + QUARTER and one[0].precision == p
+        expect one[0].place != a[1].at() and geo.distance(one[0].place, a[1].at()) <= one[0].radius
+    }
+}
+test "with more than one grant each point has the best precision that was given" {
+    var s = try ada()
+    let _city = try s.give("ada", "bo", Precision.City, 0, Option.None, 24 * HOUR)
+    let live = try s.give("ada", "bo", Precision.Exact, 0, Option.None, 0)
+    let seen = try s.shown("bo", try walk(), NOW)
+    expect seen.len == 3 and seen[0].precision == Precision.City and seen[1].precision == Precision.City and seen[2].precision == Precision.Exact
+    try s.end("ada", live, NOW)
+    for left in try s.shown("bo", try walk(), NOW) { expect left.precision == Precision.City }
+}
+test "only the chosen device speaks for a person" {
+    var s = try nothing_shared("ada")
+    let _g = try s.give("ada", "bo", Precision.Exact, 0, Option.None, 0)
+    let r = observation.Report { id: "t", device: "tablet", latitude: "3", longitude: "4", recorded: NOW, accuracy: 5.0, speed: Option.None, course: Option.None }
+    var points = try walk()
+    points.push(try observation.admit(r, try observation.enroll("tablet", "ada", 0), NOW))
+    expect (try s.shown("bo", points, NOW)).len == 0
+    s.follow("bo", "tablet") catch _ {}
+    expect (try s.shown("bo", points, NOW)).len == 0
+    try s.follow("ada", "phone")
+    let seen = try s.shown("bo", points, NOW)
+    expect seen.len == 1 and seen[0].time == NOW - 1000
+    expect (try s.shown("ada", points, NOW)).len == 4
+}
+test "a rough view says so when the device was not sure" {
+    var s = try ada()
+    let _g = try s.give("ada", "bo", Precision.Area, 0, Option.None, HOUR)
+    for accuracy in [5.0, 90.0, 800.0, 5000.0] {
+        let o = try whose("ada", "10.5", "20.25", NOW - HOUR + 1, accuracy)
+        let seen = try s.shown("bo", [o], NOW)
+        expect seen.len == 1 and seen[0].radius >= geo.distance(seen[0].place, o.at())
+        if accuracy > 85.0 { expect seen[0].radius >= geo.reach(AREA) + accuracy } else { expect seen[0].radius == geo.reach(AREA) }
+    }
+}
+test "points of somebody else are never mixed in" {
+    var s = try ada()
+    let _g = try s.give("ada", "bo", Precision.Exact, 0, Option.None, 24 * HOUR)
+    var said = ""
+    let _seen = s.shown("bo", [try spot("1", "1", NOW), try whose("cy", "2", "2", NOW, 5.0)], NOW) catch why {
+        said = why
+        let none: List[Seen] = []
+        none
+    }
+    expect said == "these are points of somebody else"
+}

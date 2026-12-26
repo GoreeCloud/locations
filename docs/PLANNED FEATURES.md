@@ -1,8 +1,15 @@
-# Features
+# Planned features
 
-Implemented: none; documentation baseline only.
+Nothing on this list is finished. What exists is in [implemented features](IMPLEMENTED%20FEATURES.md).
 
-Planned:
+## Next, in this order
+1. **Storage and a server** (M01): the core's decisions in front of a database. Accepted when an acknowledged point survives a restart, a repeated one is stored once, and a stranger, another member and an administrator each get nothing.
+2. **Geofences** (M03) with a dead band and a minimum stay, so that a jumping position does not send messages. A message must obey the same sharing rules.
+3. **A privacy ledger**: each person sees who looked at what, and when.
+4. **Exceptions to a hidden place**, for example so that the household sees when somebody is home.
+5. **Erasing and keeping periods**, also in copies and backups.
+
+## Later
 - Live positions with age, accuracy, battery and connectivity; opt-in, time-bounded, revocable sharing; family/travel circles, safe arrival, voluntary check-ins.
 - Private daily/monthly/yearly timelines, visits, transport modes, replay, corrections, heatmaps, statistics, annotations, imports/exports (GPX, GeoJSON, KML, CSV/JSON, supported Timeline and tracker archives).
 - Atlas geographic workspace, Location Fusion, Adaptive Sampling, Privacy Lens, Location Health/Confidence, Journey Vault, Journey Guardian, Capsules, Replay, Privacy Ledger, Offline Continuity and Location Integrity.
@@ -15,6 +22,6 @@ Planned:
 
 Safety alerts and experimental collision inference are not emergency dispatch or guaranteed rescue. No covert tracking, hidden enrollment or unrestricted AirTag access.
 
-Internal document revision: rev.1
+Internal document revision: rev.2
 External document version: not assigned
-Last edited: 2026-12-26T00:01:19+00:00
+Last edited: 2026-12-26T22:21:19+00:00

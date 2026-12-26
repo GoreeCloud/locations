@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Reads lines of `latitude longitude latitude longitude` and prints the metres between them. Only for tests/distances.py.
+use geo
+
+fn main() uses io {
+    var line = read_line()
+    while line.is_some() {
+        let p = line.otherwise("").split(" ")
+        if p.len == 4 { print(measure(p) catch why { why }) } else { print("expected four numbers") }
+        line = read_line()
+    }
+}
+fn measure(p: List[Text]) -> Text! = text(geo.distance(try geo.parse(p[0], p[1]), try geo.parse(p[2], p[3])))

@@ -1,0 +1,158 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// What a device says about where it is, and whether that may be kept.
+//
+// A report comes from outside and is not trusted. An observation is a report that passed. Its fields are private, so this
+// is the only way to make one. Times are milliseconds since 1970-01-01T00:00:00 in UTC.
+use geo
+
+pub struct Report { pub id: Text, pub device: Text, pub latitude: Text, pub longitude: Text, pub recorded: Int, pub accuracy: Float, pub speed: Float?, pub course: Float? }
+// Enrolled by its owner. Who a point belongs to is told by this record and never by the report.
+pub struct Device { id: Text, owner: Text, enrolled: Int, removed: Int? }
+pub struct Observation { id: Text, device: Text, owner: Text, place: geo.Point, recorded: Int, received: Int, accuracy: Float, speed: Float?, course: Float? }
+// What to do with an observation when its identifier may have been seen before.
+pub enum Arrival { New, Again, Clash }
+
+// Clocks differ a little. A point from farther in the future is refused.
+pub const AHEAD = 120000
+// A device may have been without a connection for this long. Older points come in through an import, not from a device.
+pub const WAITING = 2592000000
+
+pub fn name(t: Text) -> Text! {
+    if t.len < 1 or t.len > 64 { fail "an identifier has 1 to 64 characters" }
+    for i in 0..t.len {
+        let b = t.byte(i)
+        let letter = (b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122)
+        if not letter and b != 45 and b != 95 { fail "an identifier has only letters, digits, - and _" }
+    }
+    return t
+}
+pub fn enroll(id: Text, owner: Text, at: Int) -> Device! = Device { id: try name(id), owner: try name(owner), enrolled: at, removed: Option.None }
+pub fn Device.remove(d: Device, by: Text, at: Int) -> Device! {
+    if by != d.owner { fail "only its owner can remove a device" }
+    if at < d.enrolled { fail "a device can not be removed before it was enrolled" }
+    return Device {
+        id: d.id, owner: d.owner, enrolled: d.enrolled, removed: Option.Some(match d.removed {
+            Some(before) => if before < at { before } else { at },
+            None => at
+        })
+    }
+}
+
+// `d` is the device that proved who it is on this connection.
+pub fn admit(r: Report, d: Device, received: Int) -> Observation! {
+    if r.device != d.id { fail "a device can only report for itself" }
+    if d.removed.is_some() { fail "this device was removed" }
+    let id = try name(r.id)
+    if r.recorded < d.enrolled { fail "this point is older than the enrollment" }
+    if r.recorded > received + AHEAD { fail "this point is in the future" }
+    if r.recorded < received - WAITING { fail "this point is too old for a device" }
+    let place = try geo.parse(r.latitude, r.longitude)
+    // Exactly zero and zero is what a receiver without a position says.
+    if place.latitude() == 0 and place.longitude() == 0 { fail "this device has no position" }
+    if not (r.accuracy > 0.0 and r.accuracy <= 100000.0) { fail "an accuracy lies above 0 and up to 100000 metres" }
+    if not within(r.speed.otherwise(0.0), 0.0, 1000.0) { fail "a speed lies between 0 and 1000 metres in a second" }
+    if not within(r.course.otherwise(0.0), 0.0, 360.0) { fail "a course lies between 0 and 360 degrees" }
+    return Observation { id: id, device: d.id, owner: d.owner, place: place, recorded: r.recorded, received: received, accuracy: r.accuracy, speed: r.speed, course: r.course }
+}
+// "Not a number" is never within.
+fn within(x: Float, low: Float, high: Float) -> Bool = x >= low and x <= high
+
+// `known` is what is stored for the same device and identifier. A device that got no answer sends again: that is `Again`,
+// and nothing is stored twice. The same identifier with something else in it is a `Clash`, and what is stored stays.
+pub fn arrival(o: Observation, known: Observation?) -> Arrival! {
+    match known {
+        Some(k) => {
+            if k.device != o.device or k.id != o.id or k.owner != o.owner { fail "compared with another observation" }
+            let same = k.place == o.place and k.recorded == o.recorded and k.accuracy == o.accuracy and k.speed == o.speed and k.course == o.course
+            return if same { Arrival.Again } else { Arrival.Clash }
+        },
+        None => return Arrival.New
+    }
+}
+pub fn Observation.owned_by(o: Observation) -> Text = o.owner
+pub fn Observation.source(o: Observation) -> Text = o.device
+pub fn Observation.at(o: Observation) -> geo.Point = o.place
+pub fn Observation.time(o: Observation) -> Int = o.recorded
+pub fn Observation.radius(o: Observation) -> Float = o.accuracy
+
+const NOW = 1798300000000
+fn sample() -> Report = Report { id: "p-1", device: "phone", latitude: "10.5", longitude: "20.25", recorded: NOW, accuracy: 8.0, speed: Option.Some(1.5), course: Option.None }
+fn phone() -> Device! = enroll("phone", "ada", NOW - 1000)
+fn why(r: Report, d: Device, at: Int) -> Text {
+    var said = ""
+    let _o = admit(r, d, at) catch reason {
+        said = reason
+        return said
+    }
+    return "accepted"
+}
+test "a good report is kept as it was sent" {
+    let o = try admit(sample(), try phone(), NOW + 5)
+    expect o.owned_by() == "ada" and o.time() == NOW and o.radius() == 8.0 and o.at() == (try geo.parse("10.5", "20.25"))
+}
+test "a device reports only for itself" {
+    expect why(sample(), try enroll("tablet", "bo", 0), NOW) == "a device can only report for itself"
+}
+test "a removed device is refused and stays removed" {
+    let d = try (try phone()).remove("ada", NOW)
+    expect why(sample(), d, NOW) == "this device was removed"
+    let stranger = (try phone()).remove("bo", NOW) catch _ { try enroll("kept", "ada", 0) }
+    expect stranger.id == "kept"
+}
+test "times that can not be right are refused" {
+    var r = sample()
+    r.recorded = NOW - 1001
+    expect why(r, try phone(), NOW) == "this point is older than the enrollment"
+    r.recorded = NOW + AHEAD
+    expect why(r, try phone(), NOW) == "accepted"
+    r.recorded = NOW + AHEAD + 1
+    expect why(r, try phone(), NOW) == "this point is in the future"
+    expect why(sample(), try phone(), NOW + WAITING) == "accepted"
+    expect why(sample(), try phone(), NOW + WAITING + 1) == "this point is too old for a device"
+}
+test "numbers that can not be right are refused" {
+    let nothing = sqrt(-1.0)
+    let endless = 1.0 / 0.0
+    for n in [0.0, -1.0, 100000.5, nothing, endless] {
+        var r = sample()
+        r.accuracy = n
+        expect why(r, try phone(), NOW) == "an accuracy lies above 0 and up to 100000 metres"
+    }
+    for n in [-0.1, 1000.5, nothing, endless] {
+        var r = sample()
+        r.speed = Option.Some(n)
+        expect why(r, try phone(), NOW) == "a speed lies between 0 and 1000 metres in a second"
+        r = sample()
+        r.course = Option.Some(n)
+        expect why(r, try phone(), NOW) == "a course lies between 0 and 360 degrees"
+    }
+}
+test "a place that can not be right is refused" {
+    var r = sample()
+    r.latitude = "0.00000001"
+    r.longitude = "-0"
+    expect why(r, try phone(), NOW) == "this device has no position"
+    r.latitude = "91"
+    expect why(r, try phone(), NOW) == "a latitude lies between -90 and 90 degrees"
+}
+test "identifiers hold nothing but plain characters" {
+    for t in ["", "a b", "../x", "a'--", "a\n", "é", "a/b"] {
+        var r = sample()
+        r.id = t
+        expect why(r, try phone(), NOW) != "accepted"
+    }
+    let long = name(["a"; 65].join("")) catch _ { "refused" }
+    expect long == "refused" and (try name(["a"; 64].join(""))).len == 64
+}
+test "sending again stores nothing twice and changes nothing" {
+    let first = try admit(sample(), try phone(), NOW)
+    expect (try arrival(first, Option.None)) == Arrival.New
+    expect (try arrival(try admit(sample(), try phone(), NOW + 60000), Option.Some(first))) == Arrival.Again
+    var moved = sample()
+    moved.latitude = "10.5000001"
+    expect (try arrival(try admit(moved, try phone(), NOW), Option.Some(first))) == Arrival.Clash
+    var other = sample()
+    other.id = "p-2"
+    let mixed = arrival(try admit(other, try phone(), NOW), Option.Some(first)) catch _ { Arrival.Clash }
+    expect mixed == Arrival.Clash
+}

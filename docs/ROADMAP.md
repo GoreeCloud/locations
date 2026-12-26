@@ -1,6 +1,6 @@
 # Roadmap
 
-All milestones are planned, not verified.
+M00 is in progress: the [upstream audit](IMPORTS.md) and the first core exist. The parts of M01 and M03 that are pure decisions are built and tested. Everything else is planned.
 
 | Gate | Scope |
 |---|---|
@@ -18,6 +18,6 @@ All milestones are planned, not verified.
 
 No dates or release claims. Do not ship tracking features without negative authorization and abuse tests.
 
-Internal document revision: rev.1
+Internal document revision: rev.2
 External document version: not assigned
-Last edited: 2026-12-26T00:01:19+00:00
+Last edited: 2026-12-26T22:21:19+00:00
